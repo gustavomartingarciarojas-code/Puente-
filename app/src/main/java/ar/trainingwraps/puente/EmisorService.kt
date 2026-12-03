@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -14,10 +16,16 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
 import ar.trainingwraps.puente.Protocolo.msg
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -25,7 +33,8 @@ import java.net.Socket
 
 /**
  * TABLET. Mantiene la conexión con el celular y una franja finita en el borde de la pantalla.
- * Cuando el puntero toca la franja, abre CapturaActivity, que manda mouse y teclado al celular.
+ * Cuando el puntero toca la franja, abre CapturaOverlay (o CapturaActivity de respaldo),
+ * que manda mouse y teclado al celular.
  */
 class EmisorService : Service() {
 
@@ -44,6 +53,8 @@ class EmisorService : Service() {
     private var franja: View? = null
     private var bloqueadaHasta = 0L
     private var esperandoCaptura = false
+    // Si la ventana superpuesta no recibió el mouse alguna vez, se usa siempre CapturaActivity.
+    private var usarActividad = false
 
     val conectado: Boolean get() = conexion?.abierta == true
 
@@ -77,6 +88,7 @@ class EmisorService : Service() {
     override fun onDestroy() {
         corriendo = false
         main.removeCallbacksAndMessages(null)
+        CapturaOverlay.cerrarSiAbierta(false)
         CapturaActivity.cerrarSiAbierta(false)
         conexion?.cerrar()
         conexion = null
@@ -155,6 +167,7 @@ class EmisorService : Service() {
                 c?.cerrar()
                 conexion = null
                 main.post {
+                    CapturaOverlay.cerrarSiAbierta(false)
                     CapturaActivity.cerrarSiAbierta(false)
                     quitarFranja()
                 }
@@ -211,11 +224,18 @@ class EmisorService : Service() {
         val a = e.actionMasked
         if (a != MotionEvent.ACTION_HOVER_ENTER && a != MotionEvent.ACTION_HOVER_MOVE) return
         if (SystemClock.uptimeMillis() < bloqueadaHasta) return
-        if (CapturaActivity.actual != null || esperandoCaptura) return
+        if (CapturaActivity.actual != null || CapturaOverlay.actual != null || esperandoCaptura) return
         val c = conexion ?: return
         val f = if (v.height > 0) (e.y / v.height).coerceIn(0f, 1f) else 0.5f
         c.enviar(msg(Protocolo.ENTRAR) { it.writeFloat(f) })
         esperandoCaptura = true
+        // Primero la ventana superpuesta (no saca de primer plano a la app de abajo);
+        // si no se puede, la pantalla transparente de siempre.
+        if (usarActividad || !CapturaOverlay.abrir(this)) abrirActividad()
+    }
+
+    /** Respaldo (método de la 1.2): abre CapturaActivity. */
+    private fun abrirActividad() {
         val i = Intent(this, CapturaActivity::class.java)
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
         try { startActivity(i) } catch (_: Exception) { }
@@ -230,6 +250,12 @@ class EmisorService : Service() {
         }, 1500)
     }
 
+    /** Lo llama CapturaOverlay cuando Android no le entregó el mouse: usar CapturaActivity. */
+    fun overlayFallo() {
+        usarActividad = true
+        if (esperandoCaptura && corriendo) abrirActividad()
+    }
+
     /** Lo llama CapturaActivity cuando ya tiene el mouse. */
     fun capturaAbierta() {
         esperandoCaptura = false
@@ -237,6 +263,7 @@ class EmisorService : Service() {
 
     /** El puntero salió del celular por el borde: cerrar la captura. */
     private fun volvioDelCelular() {
+        CapturaOverlay.cerrarSiAbierta(false)
         CapturaActivity.cerrarSiAbierta(false)
         pausarFranja()
     }
@@ -282,5 +309,271 @@ class EmisorService : Service() {
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Detener", detener).build())
             .build()
+    }
+}
+
+// ------------------------------------------------------------------ captura sin pantalla nueva
+
+/**
+ * TABLET. Igual que CapturaActivity (atrapa el mouse y el teclado y los manda al celular),
+ * pero como ventana superpuesta del servicio en vez de pantalla nueva.
+ *
+ * Por qué: al abrir una pantalla nueva, Android manda la app que estaba abajo a segundo plano
+ * y YouTube maximizado se minimiza solo. Con una ventana superpuesta la app de abajo sigue
+ * en primer plano y no se entera.
+ *
+ * Si Android no le entrega el mouse en 1,5 segundos, avisa al servicio y éste usa
+ * CapturaActivity como respaldo (el método de la versión 1.2).
+ */
+class CapturaOverlay private constructor(private val srv: EmisorService) {
+
+    companion object {
+        @Volatile var actual: CapturaOverlay? = null
+
+        /** Devuelve false si no se pudo mostrar la ventana (el servicio usa el respaldo). */
+        fun abrir(srv: EmisorService): Boolean {
+            if (actual != null) return true
+            if (!Settings.canDrawOverlays(srv)) return false
+            return try {
+                CapturaOverlay(srv).mostrar()
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun cerrarSiAbierta(avisar: Boolean) {
+            actual?.cerrar(avisar)
+        }
+
+        private val ESPECIALES = setOf(
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_TAB,
+            KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.KEYCODE_ESCAPE,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END,
+            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_INSERT
+        )
+        private val DEL_SISTEMA = setOf(
+            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
+            KeyEvent.KEYCODE_POWER
+        )
+        private const val META_UTIL = KeyEvent.META_CTRL_MASK or KeyEvent.META_SHIFT_MASK or
+            KeyEvent.META_ALT_MASK or KeyEvent.META_META_MASK
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val wm: WindowManager = srv.getSystemService(WindowManager::class.java)!!
+    private val vista = Vista(srv)
+    private var capturado = false
+    private var cerrando = false
+    private var botones = 0
+    private var acento = 0
+    // Para touchpads (dan posición absoluta en vez de movimiento)
+    private var tpX = Float.NaN
+    private var tpY = Float.NaN
+
+    /** La ventana en sí: recibe el foco, pide el mouse y atrapa el teclado. */
+    private inner class Vista(ctx: Context) : FrameLayout(ctx) {
+        override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+            super.onWindowFocusChanged(hasWindowFocus)
+            if (hasWindowFocus && !cerrando) {
+                requestFocus()
+                requestPointerCapture()
+            }
+        }
+
+        override fun onPointerCaptureChange(hasCapture: Boolean) {
+            super.onPointerCaptureChange(hasCapture)
+            if (hasCapture) {
+                capturado = true
+                srv.capturaAbierta()
+            } else if (capturado && !cerrando) {
+                cerrar(true)
+            }
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            return if (teclado(event)) true else super.dispatchKeyEvent(event)
+        }
+
+        override fun onGenericMotionEvent(event: MotionEvent): Boolean = true
+    }
+
+    private fun mostrar() {
+        vista.isFocusable = true
+        vista.isFocusableInTouchMode = true
+        vista.setBackgroundColor(Color.TRANSPARENT)
+
+        val aviso = TextView(srv)
+        aviso.text = "⇄  Mouse y teclado en el celular  ·  tocá la tablet para volver"
+        aviso.setTextColor(Color.WHITE)
+        aviso.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        val pad = (8 * srv.resources.displayMetrics.density).toInt()
+        aviso.setPadding(pad * 2, pad, pad * 2, pad)
+        aviso.setBackgroundColor(0xCC101418.toInt())
+        val lpAviso = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        )
+        lpAviso.topMargin = pad * 4
+        vista.addView(aviso, lpAviso)
+
+        vista.setOnCapturedPointerListener { _, e -> puntero(e); true }
+        vista.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) cerrar(true)
+            true
+        }
+
+        val lpVentana = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            // Con foco (para recibir mouse y teclado) pero sin tocar el teclado en pantalla.
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+            PixelFormat.TRANSLUCENT
+        )
+        lpVentana.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        lpVentana.fitInsetsTypes = 0
+        wm.addView(vista, lpVentana)
+        actual = this
+
+        // Si en 1,5 segundos Android no entregó el mouse a esta ventana, se usa el respaldo.
+        main.postDelayed({ if (!capturado && !cerrando) fallar() }, 1500)
+    }
+
+    private fun quitar() {
+        try { wm.removeView(vista) } catch (_: Exception) { }
+    }
+
+    /** Cierre normal (volver a la tablet). Igual que CapturaActivity.cerrar. */
+    fun cerrar(avisar: Boolean) {
+        if (cerrando) return
+        cerrando = true
+        main.removeCallbacksAndMessages(null)
+        if (avisar) srv.enviar(msg(Protocolo.SOLTAR))
+        try { vista.releasePointerCapture() } catch (_: Exception) { }
+        quitar()
+        if (actual === this) actual = null
+        srv.capturaCerrada()
+    }
+
+    /** Android no entregó el mouse a la ventana: se la quita y el servicio abre CapturaActivity. */
+    private fun fallar() {
+        if (cerrando) return
+        cerrando = true
+        main.removeCallbacksAndMessages(null)
+        try { vista.releasePointerCapture() } catch (_: Exception) { }
+        quitar()
+        if (actual === this) actual = null
+        srv.overlayFallo()
+    }
+
+    private fun enviar(m: ByteArray) {
+        srv.enviar(m)
+    }
+
+    // ---------------------------------------------------------------- mouse
+
+    private fun puntero(e: MotionEvent) {
+        if (cerrando) return
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
+                if (e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
+                    var dx = 0f
+                    var dy = 0f
+                    for (h in 0 until e.historySize) {
+                        dx += e.getHistoricalX(h)
+                        dy += e.getHistoricalY(h)
+                    }
+                    dx += e.x
+                    dy += e.y
+                    if (dx != 0f || dy != 0f) {
+                        enviar(msg(Protocolo.MOVER) { it.writeFloat(dx); it.writeFloat(dy) })
+                    }
+                } else if (e.isFromSource(InputDevice.SOURCE_TOUCHPAD)) {
+                    if (!tpX.isNaN()) {
+                        val dx = e.x - tpX
+                        val dy = e.y - tpY
+                        if (dx != 0f || dy != 0f) {
+                            enviar(msg(Protocolo.MOVER) { it.writeFloat(dx); it.writeFloat(dy) })
+                        }
+                    }
+                    tpX = e.x
+                    tpY = e.y
+                }
+            }
+            MotionEvent.ACTION_DOWN -> { tpX = e.x; tpY = e.y }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { tpX = Float.NaN; tpY = Float.NaN }
+            MotionEvent.ACTION_SCROLL -> {
+                val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                val h = e.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                if (v != 0f || h != 0f) enviar(msg(Protocolo.RUEDA) { it.writeFloat(v); it.writeFloat(h) })
+            }
+        }
+        val b = e.buttonState
+        if (b != botones) {
+            revisarBoton(b, MotionEvent.BUTTON_PRIMARY, Protocolo.BOTON_IZQ)
+            revisarBoton(b, MotionEvent.BUTTON_SECONDARY, Protocolo.BOTON_DER)
+            revisarBoton(b, MotionEvent.BUTTON_TERTIARY, Protocolo.BOTON_MEDIO)
+            revisarBoton(b, MotionEvent.BUTTON_BACK, Protocolo.BOTON_ATRAS)
+            revisarBoton(b, MotionEvent.BUTTON_FORWARD, Protocolo.BOTON_ADELANTE)
+            botones = b
+        }
+    }
+
+    private fun revisarBoton(estado: Int, mascara: Int, codigo: Int) {
+        val antes = botones and mascara != 0
+        val ahora = estado and mascara != 0
+        if (antes != ahora) enviar(msg(Protocolo.BOTON) { it.writeInt(codigo); it.writeBoolean(ahora) })
+    }
+
+    // ---------------------------------------------------------------- teclado
+
+    /** true = la tecla se manejó acá; false = que la maneje el sistema (volumen, encendido). */
+    private fun teclado(e: KeyEvent): Boolean {
+        val k = e.keyCode
+        if (k in DEL_SISTEMA) return false
+        if (e.action != KeyEvent.ACTION_DOWN || cerrando) return true
+        if (k == KeyEvent.KEYCODE_Q && e.isCtrlPressed && e.isAltPressed) {
+            cerrar(true)
+            return true
+        }
+        if (KeyEvent.isModifierKey(k)) return true
+        val meta = e.metaState and META_UTIL
+
+        if (k in ESPECIALES || e.isCtrlPressed || e.isMetaPressed) {
+            acento = 0
+            enviar(msg(Protocolo.TECLA) { it.writeInt(k); it.writeInt(meta) })
+            return true
+        }
+        val u = e.getUnicodeChar(e.metaState)
+        if (u == 0) {
+            enviar(msg(Protocolo.TECLA) { it.writeInt(k); it.writeInt(meta) })
+            return true
+        }
+        if (u and KeyCharacterMap.COMBINING_ACCENT != 0) {
+            // Tecla de acento (tilde, diéresis…): se combina con la próxima letra.
+            val a = u and KeyCharacterMap.COMBINING_ACCENT_MASK
+            if (acento != 0) mandarTexto(String(Character.toChars(acento)))
+            acento = a
+            return true
+        }
+        val txt = if (acento != 0) {
+            val combinado = KeyEvent.getDeadChar(acento, u)
+            val r = if (combinado != 0) String(Character.toChars(combinado))
+            else String(Character.toChars(acento)) + String(Character.toChars(u))
+            acento = 0
+            r
+        } else {
+            String(Character.toChars(u))
+        }
+        mandarTexto(txt)
+        return true
+    }
+
+    private fun mandarTexto(t: String) {
+        enviar(msg(Protocolo.TEXTO) { it.writeUTF(t) })
     }
 }
