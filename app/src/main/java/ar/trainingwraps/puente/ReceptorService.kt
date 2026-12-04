@@ -152,6 +152,17 @@ class ReceptorService : AccessibilityService() {
             c.enviar(msg(Protocolo.OK) { it.writeInt(ancho); it.writeInt(alto) })
             estado("Conectado con la tablet")
 
+            // Latido hacia la tablet: así detecta si la conexión se colgó.
+            val latido = Thread {
+                while (c.abierta) {
+                    c.enviar(msg(Protocolo.PING))
+                    try { Thread.sleep(4000) } catch (_: InterruptedException) { }
+                }
+            }
+            latido.isDaemon = true
+            latido.name = "puente-latido"
+            latido.start()
+
             while (c.abierta) {
                 when (ent.readByte()) {
                     Protocolo.ENTRAR -> { val f = ent.readFloat(); main.post { entrar(f) } }

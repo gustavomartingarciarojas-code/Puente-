@@ -134,6 +134,9 @@ class EmisorService : Service() {
                 try {
                     val s = Socket()
                     s.connect(InetSocketAddress(ip, Protocolo.PUERTO), 4000)
+                    // El celular manda PING cada 4 s: si pasan 15 s sin nada, la conexión está
+                    // colgada y se cierra la captura (antes quedaba trabada tragándose los clics).
+                    s.soTimeout = 15000
                     c = Conexion(s)
                     c.enviar(msg(Protocolo.HOLA) {
                         it.writeInt(Protocolo.MAGIA)
