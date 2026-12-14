@@ -17,7 +17,7 @@ import kotlin.random.Random
 object Protocolo {
     const val PUERTO = 47800
     const val MAGIA = 0x50554E54 // "PUNT"
-    const val VERSION = 1
+    const val VERSION = 2 // 1.5: pausa con la pantalla del celular apagada
     const val TIPO_NSD = "_puente._tcp"
 
     // tablet -> celular
@@ -35,6 +35,8 @@ object Protocolo {
     const val OK: Byte = 2        // int ancho, int alto
     const val ERROR: Byte = 3     // String
     const val SALIR: Byte = 20    // float: altura relativa por donde sale el puntero
+    const val PAUSA: Byte = 21    // el celular apagó la pantalla: no más latidos hasta SIGUE
+    const val SIGUE: Byte = 22    // el celular prendió la pantalla: vuelven los latidos
 
     const val BOTON_IZQ = 1
     const val BOTON_DER = 2
@@ -87,6 +89,11 @@ class Conexion(private val socket: Socket) {
 
     fun enviar(m: ByteArray) {
         if (abierta) cola.offer(m)
+    }
+
+    /** Cuánto espera una lectura antes de dar la conexión por colgada (0 = sin límite). */
+    fun tiempoLimite(ms: Int) {
+        try { socket.soTimeout = ms } catch (_: Exception) { }
     }
 
     fun cerrar() {

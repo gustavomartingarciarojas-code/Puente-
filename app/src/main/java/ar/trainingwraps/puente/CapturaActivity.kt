@@ -85,7 +85,12 @@ class CapturaActivity : Activity() {
         }
 
         // Si en 2 segundos Android no entregó el mouse, se devuelve el control.
-        main.postDelayed({ if (!capturado && !cerrando) cerrar(true) }, 2000)
+        main.postDelayed({
+            if (!capturado && !cerrando) {
+                cerrar(true)
+                EmisorService.activo?.fallaCaptura("El puntero no pasó: Android no le entregó el mouse a Puente. Volvé a llevar el puntero al borde")
+            }
+        }, 2000)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

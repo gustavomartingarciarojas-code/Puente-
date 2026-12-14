@@ -30,6 +30,7 @@ import ar.trainingwraps.puente.Protocolo.msg
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 
 /**
  * TABLET. Mantiene la conexión con el celular y una franja finita en el borde de la pantalla.
@@ -43,6 +44,10 @@ class EmisorService : Service() {
         @Volatile var estado: String = "Apagado"
         const val CANAL = "puente"
         const val DETENER = "ar.trainingwraps.puente.DETENER"
+        /** Con el celular en pausa, cada cuánto se comprueba (un solo mensaje) que la conexión sigue viva. */
+        const val CONTROL_EN_PAUSA = 180_000
+        const val ESPERA_MIN = 3000L
+        const val ESPERA_MAX = 30_000L
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -50,11 +55,12 @@ class EmisorService : Service() {
     private lateinit var wm: WindowManager
     @Volatile private var conexion: Conexion? = null
     @Volatile private var corriendo = false
+    // El celular apagó la pantalla: no se mandan latidos y la franja se oculta.
+    @Volatile private var pausado = false
+    private var hilo: Thread? = null
     private var franja: View? = null
     private var bloqueadaHasta = 0L
     private var esperandoCaptura = false
-    // Si la ventana superpuesta no recibió el mouse alguna vez, se usa siempre CapturaActivity.
-    private var usarActividad = false
 
     val conectado: Boolean get() = conexion?.abierta == true
 
@@ -66,8 +72,9 @@ class EmisorService : Service() {
             return START_NOT_STICKY
         }
         if (corriendo) {
-            // Cambiaron los datos: reconectar con los nuevos.
+            // Cambiaron los datos (o se tocó Conectar): reconectar ya, sin esperar.
             conexion?.cerrar()
+            hilo?.interrupt()
             return START_STICKY
         }
         corriendo = true
@@ -104,7 +111,7 @@ class EmisorService : Service() {
 
     private val ping = object : Runnable {
         override fun run() {
-            conexion?.enviar(msg(Protocolo.PING))
+            if (!pausado) conexion?.enviar(msg(Protocolo.PING))
             if (corriendo) main.postDelayed(this, 4000)
         }
     }
@@ -124,7 +131,11 @@ class EmisorService : Service() {
 
     private fun bucleConexion() {
         val t = Thread {
+            // Si el celular no responde, cada reintento espera el doble (3 s, 6 s… hasta 30 s)
+            // para no tener las dos radios Wi-Fi despiertas toda la noche.
+            var espera = ESPERA_MIN
             while (corriendo) {
+                pausado = false
                 val ip = ajustes.ip
                 if (ip.isBlank()) {
                     estado("Falta la dirección del celular")
@@ -156,12 +167,28 @@ class EmisorService : Service() {
                         else -> throw IOException("Respuesta desconocida")
                     }
                     conexion = c
+                    espera = ESPERA_MIN
                     estado("Conectado: llevá el puntero al borde " + (if (ajustes.lado == 0) "derecho" else "izquierdo"))
                     main.post { mostrarFranja() }
                     while (c.abierta) {
-                        when (ent.readByte()) {
+                        val tipo = try { ent.readByte() } catch (e: SocketTimeoutException) {
+                            // En pausa el silencio es normal: un solo mensaje de control. Si la conexión
+                            // murió mientras tanto, ese envío falla y se reconecta.
+                            if (pausado) { c.enviar(msg(Protocolo.PING)); continue } else throw e
+                        }
+                        when (tipo) {
                             Protocolo.SALIR -> { ent.readFloat(); main.post { volvioDelCelular() } }
                             Protocolo.PING -> {}
+                            Protocolo.PAUSA -> {
+                                pausado = true
+                                c.tiempoLimite(CONTROL_EN_PAUSA)
+                                main.post { celularDormido() }
+                            }
+                            Protocolo.SIGUE -> {
+                                pausado = false
+                                c.tiempoLimite(15000)
+                                main.post { celularDespierto() }
+                            }
                             else -> throw IOException("Mensaje desconocido")
                         }
                     }
@@ -174,21 +201,39 @@ class EmisorService : Service() {
                     CapturaActivity.cerrarSiAbierta(false)
                     quitarFranja()
                 }
+                pausado = false
                 if (corriendo) {
                     estado("Sin conexión con el celular, reintentando… (¿mismo Wi-Fi? ¿Puente activo en Accesibilidad?)")
-                    dormir(3000)
+                    dormir(espera)
+                    espera = (espera * 2).coerceAtMost(ESPERA_MAX)
                 }
             }
         }
         t.isDaemon = true
         t.name = "puente-emisor"
+        hilo = t
         t.start()
     }
 
     // ---------------------------------------------------------------- franja del borde
 
+    /** El celular apagó la pantalla: devolver el puntero a la tablet y esconder la franja. */
+    private fun celularDormido() {
+        esperandoCaptura = false
+        CapturaOverlay.cerrarSiAbierta(false)
+        CapturaActivity.cerrarSiAbierta(false)
+        quitarFranja()
+        estado("En pausa: el celular tiene la pantalla apagada. Prendela para volver a usar el puntero")
+    }
+
+    private fun celularDespierto() {
+        if (!conectado) return
+        mostrarFranja()
+        estado("Conectado: llevá el puntero al borde " + (if (ajustes.lado == 0) "derecho" else "izquierdo"))
+    }
+
     private fun mostrarFranja() {
-        if (franja != null || !corriendo || !conectado) return
+        if (franja != null || !corriendo || !conectado || pausado) return
         if (!Settings.canDrawOverlays(this)) {
             estado("Falta el permiso «Mostrar sobre otras apps»")
             return
@@ -228,13 +273,16 @@ class EmisorService : Service() {
         if (a != MotionEvent.ACTION_HOVER_ENTER && a != MotionEvent.ACTION_HOVER_MOVE) return
         if (SystemClock.uptimeMillis() < bloqueadaHasta) return
         if (CapturaActivity.actual != null || CapturaOverlay.actual != null || esperandoCaptura) return
+        if (pausado) return
         val c = conexion ?: return
         val f = if (v.height > 0) (e.y / v.height).coerceIn(0f, 1f) else 0.5f
         c.enviar(msg(Protocolo.ENTRAR) { it.writeFloat(f) })
         esperandoCaptura = true
         // Primero la ventana superpuesta (no saca de primer plano a la app de abajo);
         // si no se puede, la pantalla transparente de siempre.
-        if (usarActividad || !CapturaOverlay.abrir(this)) abrirActividad()
+        // 1.5: se prueba SIEMPRE primero la ventana superpuesta. Antes, si fallaba una sola vez,
+        // quedaba fijo el respaldo (que HyperOS puede bloquear) y el puntero no pasaba más al celular.
+        if (!CapturaOverlay.abrir(this)) abrirActividad()
     }
 
     /** Respaldo (método de la 1.2): abre CapturaActivity. */
@@ -255,8 +303,12 @@ class EmisorService : Service() {
 
     /** Lo llama CapturaOverlay cuando Android no le entregó el mouse: usar CapturaActivity. */
     fun overlayFallo() {
-        usarActividad = true
         if (esperandoCaptura && corriendo) abrirActividad()
+    }
+
+    /** Deja a la vista (en la notificación y en la app) por qué no pasó el puntero. */
+    fun fallaCaptura(motivo: String) {
+        estado(motivo)
     }
 
     /** Lo llama CapturaActivity cuando ya tiene el mouse. */
@@ -275,7 +327,7 @@ class EmisorService : Service() {
     fun capturaCerrada() {
         esperandoCaptura = false
         pausarFranja()
-        if (conectado) estado("Conectado: llevá el puntero al borde " + (if (ajustes.lado == 0) "derecho" else "izquierdo"))
+        if (conectado && !pausado) estado("Conectado: llevá el puntero al borde " + (if (ajustes.lado == 0) "derecho" else "izquierdo"))
     }
 
     /**
@@ -441,6 +493,16 @@ class CapturaOverlay private constructor(private val srv: EmisorService) {
         lpVentana.fitInsetsTypes = 0
         wm.addView(vista, lpVentana)
         actual = this
+
+        // No depender solo del aviso de foco: pedir el foco y el mouse enseguida y otra vez a los 0,5 s.
+        val pedir = Runnable {
+            if (!capturado && !cerrando) {
+                vista.requestFocus()
+                vista.requestPointerCapture()
+            }
+        }
+        main.post(pedir)
+        main.postDelayed(pedir, 500)
 
         // Si en 1,5 segundos Android no entregó el mouse a esta ventana, se usa el respaldo.
         main.postDelayed({ if (!capturado && !cerrando) fallar() }, 1500)

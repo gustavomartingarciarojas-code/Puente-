@@ -2,6 +2,10 @@ package ar.trainingwraps.puente
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -11,6 +15,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Display
 import android.view.InputDevice
@@ -25,6 +30,7 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -49,6 +55,10 @@ class ReceptorService : AccessibilityService() {
     private var nsd: NsdManager? = null
     private var registroNsd: NsdManager.RegistrationListener? = null
     private var cursor: CursorView? = null
+
+    // Pantalla apagada = pausa: no se manda ni se espera ningún latido, así el celular duerme.
+    @Volatile private var pausado = false
+    private var receptorPantalla: BroadcastReceiver? = null
 
     // Puntero
     private var x = 0f
@@ -77,6 +87,8 @@ class ReceptorService : AccessibilityService() {
         ajustes = Ajustes(this)
         wm = getSystemService(WindowManager::class.java)!!
         crearCursor()
+        pausado = !getSystemService(PowerManager::class.java)!!.isInteractive
+        escucharPantalla()
         arrancarServidor()
     }
 
@@ -84,6 +96,8 @@ class ReceptorService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        try { receptorPantalla?.let { unregisterReceiver(it) } } catch (_: Exception) { }
+        receptorPantalla = null
         apagar()
         if (activo === this) activo = null
         estado = "Apagado (falta activarlo en Accesibilidad)"
@@ -92,6 +106,54 @@ class ReceptorService : AccessibilityService() {
 
     private fun estado(s: String) {
         estado = s
+    }
+
+    // ---------------------------------------------------------------- pantalla (ahorro de batería)
+
+    private fun escucharPantalla() {
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, i: Intent?) {
+                when (i?.action) {
+                    Intent.ACTION_SCREEN_OFF -> pausar()
+                    Intent.ACTION_SCREEN_ON -> reanudar()
+                }
+            }
+        }
+        val f = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        try {
+            registerReceiver(r, f, Context.RECEIVER_EXPORTED)
+            receptorPantalla = r
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Pantalla apagada: la conexión queda abierta pero callada (cero tráfico). */
+    private fun pausar() {
+        if (pausado) return
+        pausado = true
+        salir(false)
+        conexion?.let {
+            it.tiempoLimite(0)
+            it.enviar(msg(Protocolo.PAUSA))
+        }
+        estado("En pausa: pantalla apagada (sin consumo)")
+    }
+
+    /** Pantalla prendida: vuelven los latidos y el control de conexión colgada. */
+    private fun reanudar() {
+        if (!pausado) return
+        pausado = false
+        val c = conexion
+        if (c != null) {
+            c.tiempoLimite(15000)
+            c.enviar(msg(Protocolo.SIGUE))
+            estado("Conectado con la tablet")
+        } else {
+            estado("Esperando a la tablet")
+        }
     }
 
     // ---------------------------------------------------------------- red
@@ -141,21 +203,28 @@ class ReceptorService : AccessibilityService() {
                 c.enviar(msg(Protocolo.ERROR) { it.writeUTF("PIN incorrecto: revisá el que muestra el celular") })
                 Thread.sleep(300); c.cerrar(); return
             }
-            // Una sola tablet a la vez: la nueva reemplaza a la anterior.
-            conexion?.cerrar()
-            conexion = c
             main.post {
                 lado = ladoRemoto
                 sens = sensRemota
                 medirPantalla()
             }
+            // OK siempre primero: la tablet lo espera antes que cualquier otro mensaje.
             c.enviar(msg(Protocolo.OK) { it.writeInt(ancho); it.writeInt(alto) })
-            estado("Conectado con la tablet")
+            // Una sola tablet a la vez: la nueva reemplaza a la anterior.
+            conexion?.cerrar()
+            conexion = c
+            if (pausado) {
+                s.soTimeout = 0
+                c.enviar(msg(Protocolo.PAUSA))
+                estado("En pausa: pantalla apagada (sin consumo)")
+            } else {
+                estado("Conectado con la tablet")
+            }
 
-            // Latido hacia la tablet: así detecta si la conexión se colgó.
+            // Latido hacia la tablet (solo con la pantalla prendida): así detecta si la conexión se colgó.
             val latido = Thread {
                 while (c.abierta) {
-                    c.enviar(msg(Protocolo.PING))
+                    if (!pausado) c.enviar(msg(Protocolo.PING))
                     try { Thread.sleep(4000) } catch (_: InterruptedException) { }
                 }
             }
@@ -164,7 +233,11 @@ class ReceptorService : AccessibilityService() {
             latido.start()
 
             while (c.abierta) {
-                when (ent.readByte()) {
+                // En pausa no llegan latidos: que se venza el tiempo no significa que se cortó.
+                val tipo = try { ent.readByte() } catch (e: SocketTimeoutException) {
+                    if (pausado) continue else throw e
+                }
+                when (tipo) {
                     Protocolo.ENTRAR -> { val f = ent.readFloat(); main.post { entrar(f) } }
                     Protocolo.MOVER -> { val dx = ent.readFloat(); val dy = ent.readFloat(); main.post { mover(dx, dy) } }
                     Protocolo.BOTON -> { val b = ent.readInt(); val d = ent.readBoolean(); main.post { boton(b, d) } }
@@ -182,7 +255,7 @@ class ReceptorService : AccessibilityService() {
         if (conexion === c) {
             conexion = null
             main.post { salir(false) }
-            estado("Esperando a la tablet")
+            estado(if (pausado) "En pausa: pantalla apagada (sin consumo)" else "Esperando a la tablet")
         }
     }
 
@@ -251,6 +324,7 @@ class ReceptorService : AccessibilityService() {
     }
 
     private fun entrar(f: Float) {
+        if (pausado) return // pantalla apagada: la tablet cierra la captura al recibir PAUSA
         medirPantalla()
         enControl = true
         desdeEntrada = SystemClock.uptimeMillis()
