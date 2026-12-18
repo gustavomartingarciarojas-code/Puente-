@@ -576,7 +576,7 @@ class ReceptorService : AccessibilityService() {
             else -> return false
         }
         val ic = campoActivo()
-        if (ic != null && ic.performContextMenuAction(idMenu)) return true
+        if (ic != null) { ic.performContextMenuAction(idMenu); return true }
 
         val textos = when (k) {
             KeyEvent.KEYCODE_C -> listOf("copiar", "copy")
