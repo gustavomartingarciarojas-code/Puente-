@@ -163,7 +163,7 @@ class MainActivity : Activity() {
 
         val nota = tarjeta()
         subtitulo(nota, "Cómo se usa")
-        texto(nota, "• Clic = tocar. Clic sostenido = mantener apretado. Clic y arrastrar = deslizar (se ejecuta al soltar).\n• Rueda = desplazar.  Clic derecho o Esc = Atrás.  Clic de la rueda = Inicio.\n• Para escribir, primero hacé clic en un campo de texto.\n• Ctrl+A / C / X / V = seleccionar todo, copiar, cortar, pegar.\n• Para volver a la tablet, llevá el puntero contra el borde del celular que da a la tablet.", TENUE)
+        texto(nota, "• Clic = tocar. Doble clic sobre una palabra = seleccionarla (aparece Copiar).\n• Clic sostenido medio segundo y después arrastrar = seleccionar texto (se marca al soltar).\n• Clic y arrastrar sin pausa = deslizar la pantalla. Clic sostenido sin mover = mantener apretado.\n• Rueda = desplazar.  Clic derecho o Esc = Atrás.  Clic de la rueda = Inicio.\n• Para escribir, primero hacé clic en un campo de texto.\n• Ctrl+A / C / X / V = seleccionar todo, copiar, cortar, pegar.\n• Para volver a la tablet, llevá el puntero contra el borde del celular que da a la tablet.", TENUE)
     }
 
     private fun armarTablet() {

@@ -76,6 +76,11 @@ class ReceptorService : AccessibilityService() {
     private var tApretado = 0L
     private val recorrido = ArrayList<FloatArray>()
 
+    // Doble clic = seleccionar palabra (como en la PC)
+    private var ultimoToqueT = 0L
+    private var ultimoToqueX = 0f
+    private var ultimoToqueY = 0f
+
     // Rueda
     private var ruedaV = 0f
     private var ruedaH = 0f
@@ -394,7 +399,11 @@ class ReceptorService : AccessibilityService() {
         }
     }
 
-    /** Clic corto = toque; clic largo = mantener; clic con movimiento = arrastre. */
+    /**
+     * Clic corto = toque. Doble clic = seleccionar la palabra (mantener apretado).
+     * Clic largo sin mover = mantener. Clic sostenido medio segundo y después arrastrar =
+     * seleccionar texto (como con el dedo). Arrastre sin pausa = deslizar la pantalla.
+     */
     private fun soltarIzquierdo() {
         if (recorrido.isEmpty()) return
         val dur = SystemClock.uptimeMillis() - tApretado
@@ -406,24 +415,60 @@ class ReceptorService : AccessibilityService() {
         // es un toque en el punto donde se apretó, no un arrastre: así no se pierden clics ni dobles clics.
         val margen = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
         val esToque = dist < margen || (dur < 250 && dist < margen * 3)
-        val path = Path()
-        path.moveTo(p0[0], p0[1])
-        val duracion: Long
+
         if (esToque) {
-            duracion = if (dur < 450) 40L else dur.coerceIn(500L, 3000L)
-        } else {
-            val paso = max(1, recorrido.size / 60)
-            var i = paso
-            while (i < recorrido.size) {
-                path.lineTo(recorrido[i][0], recorrido[i][1])
-                i += paso
+            recorrido.clear()
+            val ahora = SystemClock.uptimeMillis()
+            val doble = dur < 450 && ahora - ultimoToqueT < 400 &&
+                hypot(p0[0] - ultimoToqueX, p0[1] - ultimoToqueY) < margen * 3
+            ultimoToqueT = if (doble) 0L else ahora
+            ultimoToqueX = p0[0]; ultimoToqueY = p0[1]
+            val path = Path()
+            path.moveTo(p0[0], p0[1])
+            // Doble clic: mantener apretado sobre la palabra, que en Android la selecciona.
+            val duracion = when {
+                doble -> 700L
+                dur < 450 -> 40L
+                else -> dur.coerceIn(500L, 3000L)
             }
-            val u = recorrido[recorrido.size - 1]
-            path.lineTo(u[0], u[1])
-            duracion = dur.coerceIn(80L, 4000L)
+            gesto(GestureDescription.StrokeDescription(path, 0, duracion), null)
+            return
         }
+
+        // ¿Cuánto tiempo se quedó quieto antes de empezar a mover?
+        var quieto = 0f
+        for (p in recorrido) {
+            if (hypot(p[0] - p0[0], p[1] - p0[1]) >= margen) { quieto = p[2]; break }
+        }
+
+        val paso = max(1, recorrido.size / 60)
+        val trazo = Path()
+        trazo.moveTo(p0[0], p0[1])
+        var i = paso
+        while (i < recorrido.size) {
+            trazo.lineTo(recorrido[i][0], recorrido[i][1])
+            i += paso
+        }
+        val u = recorrido[recorrido.size - 1]
+        trazo.lineTo(u[0], u[1])
         recorrido.clear()
-        gesto(GestureDescription.StrokeDescription(path, 0, duracion), null)
+
+        if (quieto >= 400f) {
+            // Seleccionar: primero mantener apretado en el punto de inicio (Android marca la palabra)
+            // y, sin soltar, arrastrar hasta el final para estirar la selección.
+            val mantener = Path()
+            mantener.moveTo(p0[0], p0[1])
+            val primero = GestureDescription.StrokeDescription(mantener, 0, 650L, true)
+            val mover = (dur - quieto.toLong()).coerceIn(300L, 3000L)
+            gesto(primero) {
+                try {
+                    gesto(primero.continueStroke(trazo, 0, mover, false), null)
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            gesto(GestureDescription.StrokeDescription(trazo, 0, dur.coerceIn(80L, 4000L)), null)
+        }
     }
 
     private fun gesto(trazo: GestureDescription.StrokeDescription, alTerminar: (() -> Unit)?) {
