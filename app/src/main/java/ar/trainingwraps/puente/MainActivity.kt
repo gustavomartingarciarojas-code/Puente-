@@ -163,7 +163,7 @@ class MainActivity : Activity() {
 
         val nota = tarjeta()
         subtitulo(nota, "Cómo se usa")
-        texto(nota, "• Clic = tocar. Doble clic sobre una palabra = seleccionarla (aparece Copiar).\n• Apretar el botón izquierdo y arrastrar sobre el texto = seleccionarlo, como en la PC (se marca al soltar).\n• Botón derecho y arrastrar = deslizar la pantalla. Clic sostenido sin mover = mantener apretado.\n• Rueda = desplazar.  Clic derecho (sin arrastrar) o Esc = Atrás.  Clic de la rueda = Inicio.\n• Para escribir, primero hacé clic en un campo de texto.\n• Ctrl+A / C / X / V = seleccionar todo, copiar, cortar, pegar (también en mails y páginas, con el texto ya seleccionado). Ctrl+Z = deshacer, Ctrl+Y = rehacer.\n• Para volver a la tablet, llevá el puntero contra el borde del celular que da a la tablet.", TENUE)
+        texto(nota, "• Clic = tocar. Doble clic sobre una palabra = seleccionarla (aparece Copiar).\n• Apretar el botón izquierdo y arrastrar sobre el texto = seleccionarlo, como en la PC (se marca al soltar).\n• Botón derecho y arrastrar = deslizar la pantalla. Clic sostenido sin mover = mantener apretado.\n• Clic derecho = abrir el menú de lo que está debajo (como mantener apretado; sobre una palabra, la selecciona).\n• Rueda = desplazar.  Esc = Atrás.  Clic de la rueda = Inicio.\n• Para escribir, primero hacé clic en un campo de texto.\n• Ctrl+A / C / X / V = seleccionar todo, copiar, cortar, pegar (también en mails y páginas, con el texto ya seleccionado). Ctrl+Z = deshacer, Ctrl+Y = rehacer.\n• Para volver a la tablet, llevá el puntero contra el borde del celular que da a la tablet.", TENUE)
     }
 
     private fun armarTablet() {

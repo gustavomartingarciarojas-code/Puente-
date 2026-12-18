@@ -407,7 +407,8 @@ class ReceptorService : AccessibilityService() {
      * v1.8, como en la PC:
      * Izquierdo: clic = toque; doble clic = seleccionar la palabra; clic largo sin mover = mantener;
      * arrastrar = seleccionar texto (Puente agrega el "mantener apretado" que Android necesita).
-     * Derecho: clic = Atrás; arrastrar = deslizar la pantalla. La rueda desplaza.
+     * Derecho: clic = menú (mantener apretado), como en la PC; arrastrar = deslizar la pantalla.
+     * Atrás: tecla Esc o el botón lateral del mouse. La rueda desplaza.
      */
     private fun soltarIzquierdo() {
         if (recorrido.isEmpty()) return
@@ -422,8 +423,12 @@ class ReceptorService : AccessibilityService() {
         val esToque = dist < margen || (dur < 250 && dist < margen * 3)
 
         if (esToque && deslizar) {
+            // Clic derecho = como en la PC: abre el menú de lo que está debajo.
+            // En Android eso es mantener apretado (sobre texto, además, lo selecciona).
             recorrido.clear()
-            performGlobalAction(GLOBAL_ACTION_BACK)
+            val path = Path()
+            path.moveTo(p0[0], p0[1])
+            gesto(GestureDescription.StrokeDescription(path, 0, 700L), null)
             return
         }
 
