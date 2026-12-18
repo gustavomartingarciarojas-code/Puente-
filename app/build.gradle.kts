@@ -11,8 +11,8 @@ android {
         applicationId = "ar.trainingwraps.puente"
         minSdk = 33
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.5"
+        versionCode = 8
+        versionName = "1.6"
     }
 
     // Firma fija: las próximas versiones se instalan encima sin desinstalar.

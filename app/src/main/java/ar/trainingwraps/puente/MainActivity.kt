@@ -7,7 +7,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -49,12 +51,15 @@ class MainActivity : Activity() {
     private val ACENTO = Color.rgb(0, 229, 255)
     private val BIEN = Color.rgb(80, 220, 120)
     private val MAL = Color.rgb(255, 99, 99)
+    private val ESPERA = Color.rgb(255, 183, 77)
 
     // Vistas que se refrescan
     private var estadoTxt: TextView? = null
     private var permisosTxt: TextView? = null
     private var ipCampo: EditText? = null
     private var encontradosCaja: LinearLayout? = null
+    private var botonConectar: Button? = null
+    private var botonDetener: Button? = null
 
     // Búsqueda de celulares en la red
     private var nsd: NsdManager? = null
@@ -108,6 +113,7 @@ class MainActivity : Activity() {
     private fun armar() {
         contenido.removeAllViews()
         estadoTxt = null; permisosTxt = null; ipCampo = null; encontradosCaja = null
+        botonConectar = null; botonDetener = null
 
         titulo("Puente")
         texto("Un solo teclado y un solo mouse para la tablet y el celular. El puntero pasa de una pantalla a la otra por el borde, y el teclado escribe en el equipo donde está el puntero.", TENUE)
@@ -216,17 +222,23 @@ class MainActivity : Activity() {
 
         val fila = LinearLayout(this)
         fila.orientation = LinearLayout.HORIZONTAL
-        fila.addView(boton("Conectar", true) {
+        val bc = boton("Conectar", true) {
             ajustes.ip = ip.text.toString()
             ajustes.pinRemoto = pin.text.toString()
             ajustes.lado = if (der.isChecked) 0 else 1
             ajustes.sensibilidad = 0.5f + barra.progress / 10f
+            pintarBoton(botonConectar, "Conectando…", ESPERA, Color.BLACK)
             conectar()
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        fila.addView(bc, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        botonConectar = bc
         fila.addView(espacio(8, 0))
-        fila.addView(boton("Detener", false) {
+        val bd = boton("Detener", false) {
             startService(Intent(this, EmisorService::class.java).setAction(EmisorService.DETENER))
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            pintarBoton(botonConectar, "Conectar", ACENTO, Color.BLACK)
+        }
+        fila.addView(bd, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        botonDetener = bd
         con.addView(fila)
 
         val nota = tarjeta()
@@ -288,6 +300,15 @@ class MainActivity : Activity() {
                 val e = if (EmisorService.activo != null) EmisorService.estado else "Apagado: completá los datos y tocá Conectar"
                 estadoTxt?.text = e
                 estadoTxt?.setTextColor(if (EmisorService.activo?.conectado == true) BIEN else TEXTO)
+                // El botón muestra en qué está la conexión.
+                when {
+                    EmisorService.activo?.conectado == true ->
+                        pintarBoton(botonConectar, "✓ Conectado", BIEN, Color.BLACK)
+                    EmisorService.activo != null ->
+                        pintarBoton(botonConectar, "Conectando…", ESPERA, Color.BLACK)
+                    else ->
+                        pintarBoton(botonConectar, "Conectar", ACENTO, Color.BLACK)
+                }
                 val sobre = Settings.canDrawOverlays(this@MainActivity)
                 val bat = getSystemService(PowerManager::class.java)!!.isIgnoringBatteryOptimizations(packageName)
                 permisosTxt?.text = (if (sobre) "✓" else "✗") + " Mostrar sobre otras apps     " +
@@ -435,15 +456,32 @@ class MainActivity : Activity() {
         b.isAllCaps = false
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         b.setTextColor(if (principal) Color.BLACK else TEXTO)
-        b.background = GradientDrawable().apply {
-            setColor(if (principal) ACENTO else Color.rgb(48, 50, 56))
-            cornerRadius = 10 * dp
-        }
+        b.background = fondoBoton(if (principal) ACENTO else Color.rgb(48, 50, 56))
         val p = (12 * dp).toInt()
         b.setPadding(p, p, p, p)
         b.gravity = Gravity.CENTER
         b.setOnClickListener { accion() }
         return b
+    }
+
+    /** Fondo de botón con reacción al tocarlo (se oscurece/ilumina con una onda). */
+    private fun fondoBoton(color: Int): RippleDrawable {
+        val forma = GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = 10 * dp
+        }
+        val onda = ColorStateList.valueOf(Color.argb(110, 255, 255, 255))
+        return RippleDrawable(onda, forma, null)
+    }
+
+    /** Cambia texto y color de un botón solo si hace falta (se llama cada segundo). */
+    private fun pintarBoton(b: Button?, t: String, color: Int, colorTexto: Int) {
+        if (b == null) return
+        if (b.text.toString() == t && b.tag == color) return
+        b.text = t
+        b.tag = color
+        b.setTextColor(colorTexto)
+        b.background = fondoBoton(color)
     }
 
     private fun campo(valor: String, pista: String, tipo: Int): EditText {
