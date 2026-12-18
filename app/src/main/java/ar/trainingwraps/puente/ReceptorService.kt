@@ -24,6 +24,7 @@ import android.view.KeyEvent
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import ar.trainingwraps.puente.Protocolo.msg
 import java.io.IOException
@@ -527,17 +528,8 @@ class ReceptorService : AccessibilityService() {
         if (!enControl) return
         val ctrl = meta and KeyEvent.META_CTRL_ON != 0
         if (k == KeyEvent.KEYCODE_ESCAPE || k == KeyEvent.KEYCODE_BACK) { performGlobalAction(GLOBAL_ACTION_BACK); return }
+        if (ctrl && atajo(k)) return
         val ic = campoActivo() ?: return
-        if (ctrl) {
-            val accion = when (k) {
-                KeyEvent.KEYCODE_A -> android.R.id.selectAll
-                KeyEvent.KEYCODE_C -> android.R.id.copy
-                KeyEvent.KEYCODE_X -> android.R.id.cut
-                KeyEvent.KEYCODE_V -> android.R.id.paste
-                else -> 0
-            }
-            if (accion != 0) { ic.performContextMenuAction(accion); return }
-        }
         // Enter sin Shift: si el campo tiene una acción propia (Enviar, Buscar, Ir), se ejecuta.
         val esEnter = k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER
         if (esEnter && meta and KeyEvent.META_SHIFT_ON == 0) {
@@ -560,6 +552,70 @@ class ReceptorService : AccessibilityService() {
         val fuente = InputDevice.SOURCE_KEYBOARD
         ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, k, 0, meta, disp, 0, 0, fuente))
         ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, k, 0, meta, disp, 0, 0, fuente))
+    }
+
+    /**
+     * v1.9 — Ctrl+A/C/X/V/Z/Y en cualquier lado, no solo en campos de texto:
+     * 1) si hay un campo de texto activo, se le pide la acción directo;
+     * 2) si no, se toca el botón del menú de selección de Android (Copiar, Cortar…);
+     * 3) si no, se le pide la acción al elemento que tiene el foco.
+     */
+    private fun atajo(k: Int): Boolean {
+        val idMenu = when (k) {
+            KeyEvent.KEYCODE_A -> android.R.id.selectAll
+            KeyEvent.KEYCODE_C -> android.R.id.copy
+            KeyEvent.KEYCODE_X -> android.R.id.cut
+            KeyEvent.KEYCODE_V -> android.R.id.paste
+            KeyEvent.KEYCODE_Z -> android.R.id.undo
+            KeyEvent.KEYCODE_Y -> android.R.id.redo
+            else -> return false
+        }
+        val ic = campoActivo()
+        if (ic != null && ic.performContextMenuAction(idMenu)) return true
+
+        val textos = when (k) {
+            KeyEvent.KEYCODE_C -> listOf("copiar", "copy")
+            KeyEvent.KEYCODE_X -> listOf("cortar", "cut")
+            KeyEvent.KEYCODE_V -> listOf("pegar", "paste")
+            KeyEvent.KEYCODE_A -> listOf("seleccionar todo", "select all")
+            else -> emptyList()
+        }
+        if (textos.isNotEmpty() && tocarBotonDeMenu(textos)) return true
+
+        val accion = when (k) {
+            KeyEvent.KEYCODE_C -> AccessibilityNodeInfo.ACTION_COPY
+            KeyEvent.KEYCODE_X -> AccessibilityNodeInfo.ACTION_CUT
+            KeyEvent.KEYCODE_V -> AccessibilityNodeInfo.ACTION_PASTE
+            else -> return false
+        }
+        return try {
+            findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(accion) == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Busca en pantalla un botón con alguno de esos textos (el menú Copiar/Pegar) y lo toca. */
+    private fun tocarBotonDeMenu(textos: List<String>): Boolean {
+        val ventanas = try { windows } catch (_: Exception) { emptyList() }
+        for (v in ventanas) {
+            val raiz = try { v.root } catch (_: Exception) { null } ?: continue
+            val cola = ArrayDeque<AccessibilityNodeInfo>()
+            cola.add(raiz)
+            var vistos = 0
+            while (cola.isNotEmpty() && vistos < 4000) {
+                val n = cola.removeFirst()
+                vistos++
+                val t = (n.text ?: n.contentDescription)?.toString()?.trim()?.lowercase()
+                if (t != null && t in textos) {
+                    var c: AccessibilityNodeInfo? = n
+                    while (c != null && !c.isClickable) c = c.parent
+                    if ((c ?: n).performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { cola.add(it) }
+            }
+        }
+        return false
     }
 
     private var idTeclado: Int? = null
