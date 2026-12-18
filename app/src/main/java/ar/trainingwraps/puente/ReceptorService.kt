@@ -74,6 +74,8 @@ class ReceptorService : AccessibilityService() {
     // Botón izquierdo: se graba el recorrido y se ejecuta como toque o arrastre al soltar
     private var apretado = false
     private var tApretado = 0L
+    // true: arrastre con el botón derecho (deslizar la pantalla); false: botón izquierdo (seleccionar)
+    private var deslizar = false
     private val recorrido = ArrayList<FloatArray>()
 
     // Doble clic = seleccionar palabra (como en la PC)
@@ -380,9 +382,10 @@ class ReceptorService : AccessibilityService() {
     private fun boton(b: Int, abajo: Boolean) {
         if (!enControl) return
         when (b) {
-            Protocolo.BOTON_IZQ -> {
+            Protocolo.BOTON_IZQ, Protocolo.BOTON_DER -> {
                 if (abajo) {
                     apretado = true
+                    deslizar = b == Protocolo.BOTON_DER
                     tApretado = SystemClock.uptimeMillis()
                     recorrido.clear()
                     recorrido.add(floatArrayOf(x, y, 0f))
@@ -393,16 +396,17 @@ class ReceptorService : AccessibilityService() {
                     soltarIzquierdo()
                 }
             }
-            Protocolo.BOTON_DER, Protocolo.BOTON_ATRAS -> if (abajo) performGlobalAction(GLOBAL_ACTION_BACK)
+            Protocolo.BOTON_ATRAS -> if (abajo) performGlobalAction(GLOBAL_ACTION_BACK)
             Protocolo.BOTON_MEDIO -> if (abajo) performGlobalAction(GLOBAL_ACTION_HOME)
             Protocolo.BOTON_ADELANTE -> if (abajo) performGlobalAction(GLOBAL_ACTION_RECENTS)
         }
     }
 
     /**
-     * Clic corto = toque. Doble clic = seleccionar la palabra (mantener apretado).
-     * Clic largo sin mover = mantener. Clic sostenido medio segundo y después arrastrar =
-     * seleccionar texto (como con el dedo). Arrastre sin pausa = deslizar la pantalla.
+     * v1.8, como en la PC:
+     * Izquierdo: clic = toque; doble clic = seleccionar la palabra; clic largo sin mover = mantener;
+     * arrastrar = seleccionar texto (Puente agrega el "mantener apretado" que Android necesita).
+     * Derecho: clic = Atrás; arrastrar = deslizar la pantalla. La rueda desplaza.
      */
     private fun soltarIzquierdo() {
         if (recorrido.isEmpty()) return
@@ -416,10 +420,16 @@ class ReceptorService : AccessibilityService() {
         val margen = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
         val esToque = dist < margen || (dur < 250 && dist < margen * 3)
 
+        if (esToque && deslizar) {
+            recorrido.clear()
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+
         if (esToque) {
             recorrido.clear()
             val ahora = SystemClock.uptimeMillis()
-            val doble = dur < 450 && ahora - ultimoToqueT < 400 &&
+            val doble = dur < 450 && ahora - ultimoToqueT < 500 &&
                 hypot(p0[0] - ultimoToqueX, p0[1] - ultimoToqueY) < margen * 3
             ultimoToqueT = if (doble) 0L else ahora
             ultimoToqueX = p0[0]; ultimoToqueY = p0[1]
@@ -435,12 +445,6 @@ class ReceptorService : AccessibilityService() {
             return
         }
 
-        // ¿Cuánto tiempo se quedó quieto antes de empezar a mover?
-        var quieto = 0f
-        for (p in recorrido) {
-            if (hypot(p[0] - p0[0], p[1] - p0[1]) >= margen) { quieto = p[2]; break }
-        }
-
         val paso = max(1, recorrido.size / 60)
         val trazo = Path()
         trazo.moveTo(p0[0], p0[1])
@@ -453,13 +457,13 @@ class ReceptorService : AccessibilityService() {
         trazo.lineTo(u[0], u[1])
         recorrido.clear()
 
-        if (quieto >= 400f) {
+        if (!deslizar) {
             // Seleccionar: primero mantener apretado en el punto de inicio (Android marca la palabra)
             // y, sin soltar, arrastrar hasta el final para estirar la selección.
             val mantener = Path()
             mantener.moveTo(p0[0], p0[1])
             val primero = GestureDescription.StrokeDescription(mantener, 0, 650L, true)
-            val mover = (dur - quieto.toLong()).coerceIn(300L, 3000L)
+            val mover = dur.coerceIn(300L, 2000L)
             gesto(primero) {
                 try {
                     gesto(primero.continueStroke(trazo, 0, mover, false), null)
